@@ -21,7 +21,9 @@ jobs:
 
       - name: Check sources and notify Discord
         env:
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_WEBHOOK_STRELLIC: ${{ secrets.DISCORD_WEBHOOK_STRELLIC }}
+          DISCORD_WEBHOOK_JORIAN: ${{ secrets.DISCORD_WEBHOOK_JORIAN }}
+          DISCORD_WEBHOOK_ARKARK: ${{ secrets.DISCORD_WEBHOOK_ARKARK }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python monitor.py
 

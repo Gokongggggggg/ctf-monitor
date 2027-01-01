@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Daily monitor for a few web-security sites -> one Discord webhook message.
+"""Daily monitor for a few web-security sites -> Discord, one channel per group.
 
-Sources:
-  - https://str.lc/feed.xml                          (RSS, new posts)
-  - https://jorianwoltjer.com/blog/rss.xml           (RSS, new posts)
-  - https://book.jorianwoltjer.com/sitemap-pages.xml (new or changed pages via lastmod)
-  - github.com/arkark/my-ctf-challenges/challenges   (new folders)
+Channels (each has its own webhook secret):
+  - strellic:  https://str.lc/feed.xml                          (RSS, new posts)
+  - jorian:    https://jorianwoltjer.com/blog/rss.xml           (RSS, new posts)
+               https://book.jorianwoltjer.com/sitemap-pages.xml (new/changed pages via lastmod)
+  - arkark:    github.com/arkark/my-ctf-challenges/challenges   (new folders)
 
-Only sends a message when something new appears. First run just saves a baseline.
+Only sends to a channel when one of its sources has something new.
+First run just saves a baseline.
 """
 
 import json
@@ -23,6 +24,15 @@ WIB = timezone(timedelta(hours=7))
 UA = {"User-Agent": "ctf-monitor/1.0"}
 BOOK_DOMAIN = "https://book.jorianwoltjer.com"
 BOOK_SITEMAP = BOOK_DOMAIN + "/sitemap-pages.xml"
+
+CHANNELS = {
+    "strellic": {"env": "DISCORD_WEBHOOK_STRELLIC", "sources": ["strellic"]},
+    "jorian": {
+        "env": "DISCORD_WEBHOOK_JORIAN",
+        "sources": ["jorian_blog", "jorian_book"],
+    },
+    "arkark": {"env": "DISCORD_WEBHOOK_ARKARK", "sources": ["arkark"]},
+}
 
 
 def fetch(url, headers=None):
@@ -116,38 +126,53 @@ def main():
     if STATE_FILE.exists():
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     new_state = dict(state)
-    sections = []
+    pending = []  # (source_key, label, items, current_state_value)
 
     # 1. strellic (RSS)
     try:
         items = parse_rss(fetch("https://str.lc/feed.xml"))
+        current = [it["link"] for it in items]
         old = state.get("strellic")
-        new_state["strellic"] = [it["link"] for it in items]
-        if old is not None:
+        if old is None:
+            new_state["strellic"] = current
+        else:
             seen = set(old)
             fresh = [it for it in items if it["link"] not in seen]
             if fresh:
-                sections.append(
-                    ("strellic", [f"[{it['title']}]({it['link']})" for it in fresh])
+                pending.append(
+                    (
+                        "strellic",
+                        "strellic",
+                        [f"[{it['title']}]({it['link']})" for it in fresh],
+                        current,
+                    )
                 )
+            else:
+                new_state["strellic"] = current
     except Exception as e:
         print(f"[error] strellic: {e}", file=sys.stderr)
 
     # 2. Jorian Woltjer blog (RSS)
     try:
         items = parse_rss(fetch("https://jorianwoltjer.com/blog/rss.xml"))
+        current = [it["link"] for it in items]
         old = state.get("jorian_blog")
-        new_state["jorian_blog"] = [it["link"] for it in items]
-        if old is not None:
+        if old is None:
+            new_state["jorian_blog"] = current
+        else:
             seen = set(old)
             fresh = [it for it in items if it["link"] not in seen]
             if fresh:
-                sections.append(
+                pending.append(
                     (
+                        "jorian_blog",
                         "Jorian Woltjer blog",
                         [f"[{it['title']}]({it['link']})" for it in fresh],
+                        current,
                     )
                 )
+            else:
+                new_state["jorian_blog"] = current
     except Exception as e:
         print(f"[error] jorian_blog: {e}", file=sys.stderr)
 
@@ -155,8 +180,9 @@ def main():
     try:
         pages = fetch_book_pages()
         old = state.get("jorian_book")
-        new_state["jorian_book"] = pages
-        if old is not None:
+        if old is None:
+            new_state["jorian_book"] = pages
+        else:
             fresh = [u for u in pages if u not in old]
             updated = [u for u in pages if u in old and pages[u] != old[u]]
             lines = []
@@ -167,7 +193,9 @@ def main():
                 path = u.replace(BOOK_DOMAIN, "") or "/"
                 lines.append(f"[{path}]({u}) (diubah {pages[u][:10]})")
             if lines:
-                sections.append(("Jorian Woltjer book", lines))
+                pending.append(("jorian_book", "Jorian Woltjer book", lines, pages))
+            else:
+                new_state["jorian_book"] = pages
     except Exception as e:
         print(f"[error] jorian_book: {e}", file=sys.stderr)
 
@@ -175,36 +203,63 @@ def main():
     try:
         folders = fetch_arkark_folders()
         old = state.get("arkark")
-        new_state["arkark"] = folders
-        if old is not None:
+        if old is None:
+            new_state["arkark"] = folders
+        else:
             seen = set(old)
             fresh = [f for f in folders if f not in seen]
             if fresh:
-                sections.append(
-                    ("arkark/my-ctf-challenges", [f"`{f}`" for f in fresh])
+                pending.append(
+                    (
+                        "arkark",
+                        "arkark/my-ctf-challenges",
+                        [f"`{f}`" for f in fresh],
+                        folders,
+                    )
                 )
+            else:
+                new_state["arkark"] = folders
     except Exception as e:
         print(f"[error] arkark: {e}", file=sys.stderr)
 
-    new_state["last_run"] = datetime.now(WIB).isoformat(timespec="seconds")
-
-    if sections:
-        message = build_message(sections)
-        webhook = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    exit_code = 0
+    for channel, conf in CHANNELS.items():
+        entries = [p for p in pending if p[0] in conf["sources"]]
+        if not entries:
+            continue
+        env_name = conf["env"]
+        webhook = os.environ.get(env_name, "").strip()
         if not webhook:
-            # Don't advance state, so the changes get reported on the next run.
-            print("[error] DISCORD_WEBHOOK_URL is not set; state not saved", file=sys.stderr)
-            print(message)
-            sys.exit(1)
-        send_webhook(webhook, message)
-        print("sent update:")
+            # Keep the old state for these sources so the update retries next run.
+            print(
+                f"[error] {env_name} is not set; state for {channel} not updated",
+                file=sys.stderr,
+            )
+            exit_code = 1
+            continue
+        message = build_message([(label, items) for _, label, items, _ in entries])
+        try:
+            send_webhook(webhook, message)
+        except Exception as e:
+            print(
+                f"[error] {channel} webhook failed: {e}; state not updated",
+                file=sys.stderr,
+            )
+            exit_code = 1
+            continue
+        for key, _label, _items, current in entries:
+            new_state[key] = current
+        print(f"sent {channel} update:")
         print(message)
-    else:
+
+    if not pending:
         print("no changes")
 
+    new_state["last_run"] = datetime.now(WIB).isoformat(timespec="seconds")
     STATE_FILE.write_text(
         json.dumps(new_state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":
