@@ -87,7 +87,7 @@ def fetch_arkark_folders():
 def build_message(sections):
     """sections: [(label, [markdown item, ...]), ...] -> one message under 2000 chars."""
     date = datetime.now(WIB).strftime("%d %b %Y")
-    lines = [f"@everyone **Update baru ({date})**"]
+    lines = [f"@everyone **New update ({date})**"]
     total = sum(len(items) for _, items in sections)
     added = 0
     for label, items in sections:
@@ -102,7 +102,7 @@ def build_message(sections):
             lines.extend(block)
             added += len(block)
     if added < total:
-        lines.append(f"... +{total - added} lagi")
+        lines.append(f"... +{total - added} more")
     return "\n".join(lines)
 
 
@@ -188,10 +188,10 @@ def main():
             lines = []
             for u in fresh:
                 path = u.replace(BOOK_DOMAIN, "") or "/"
-                lines.append(f"[{path}]({u}) (baru)")
+                lines.append(f"[{path}]({u}) (new)")
             for u in sorted(updated, key=lambda x: pages[x], reverse=True):
                 path = u.replace(BOOK_DOMAIN, "") or "/"
-                lines.append(f"[{path}]({u}) (diubah {pages[u][:10]})")
+                lines.append(f"[{path}]({u}) (updated {pages[u][:10]})")
             if lines:
                 pending.append(("jorian_book", "Jorian Woltjer book", lines, pages))
             else:
